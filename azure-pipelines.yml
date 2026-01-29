@@ -1,0 +1,145 @@
+# Azure DevOps CI/CD Pipeline for Currency Converter Platform
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  buildConfiguration: 'Release'
+  dotnetVersion: '8.0.x'
+  nodeVersion: '18.x'
+
+stages:
+- stage: Build
+  displayName: 'Build and Test'
+  jobs:
+  - job: BackendBuild
+    displayName: 'Build Backend'
+    steps:
+    - task: UseDotNet@2
+      displayName: 'Use .NET SDK'
+      inputs:
+        packageType: 'sdk'
+        version: '$(dotnetVersion)'
+    
+    - task: DotNetCoreCLI@2
+      displayName: 'Restore dependencies'
+      inputs:
+        command: 'restore'
+        projects: 'CurrencyConverter.API/CurrencyConverter.API.csproj'
+    
+    - task: DotNetCoreCLI@2
+      displayName: 'Build'
+      inputs:
+        command: 'build'
+        projects: 'CurrencyConverter.API/CurrencyConverter.API.csproj'
+        arguments: '--configuration $(buildConfiguration) --no-restore'
+    
+    - task: DotNetCoreCLI@2
+      displayName: 'Run tests'
+      inputs:
+        command: 'test'
+        projects: 'CurrencyConverter.API/Tests/CurrencyConverter.API.Tests.csproj'
+        arguments: '--configuration $(buildConfiguration) --collect:"XPlat Code Coverage" --no-build'
+    
+    - task: PublishCodeCoverageResults@1
+      displayName: 'Publish code coverage'
+      inputs:
+        codeCoverageTool: 'Cobertura'
+        summaryFileLocation: '$(Agent.TempDirectory)/**/coverage.cobertura.xml'
+    
+    - task: DotNetCoreCLI@2
+      displayName: 'Publish'
+      inputs:
+        command: 'publish'
+        projects: 'CurrencyConverter.API/CurrencyConverter.API.csproj'
+        arguments: '--configuration $(buildConfiguration) --output $(Build.ArtifactStagingDirectory)/backend'
+        zipAfterPublish: true
+
+  - job: FrontendBuild
+    displayName: 'Build Frontend'
+    steps:
+    - task: NodeTool@0
+      displayName: 'Use Node.js'
+      inputs:
+        versionSpec: '$(nodeVersion)'
+    
+    - task: Npm@1
+      displayName: 'Install dependencies'
+      inputs:
+        command: 'ci'
+        workingDir: 'currency-converter-frontend'
+    
+    - task: Npm@1
+      displayName: 'Run tests'
+      inputs:
+        command: 'custom'
+        workingDir: 'currency-converter-frontend'
+        customCommand: 'test -- --run --coverage'
+    
+    - task: Npm@1
+      displayName: 'Build'
+      inputs:
+        command: 'custom'
+        workingDir: 'currency-converter-frontend'
+        customCommand: 'run build'
+    
+    - task: PublishBuildArtifacts@1
+      displayName: 'Publish frontend artifacts'
+      inputs:
+        pathToPublish: 'currency-converter-frontend/dist'
+        artifactName: 'frontend'
+
+- stage: Deploy
+  displayName: 'Deploy to Environments'
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+  - deployment: DeployToTest
+    displayName: 'Deploy to Test'
+    environment: 'Test'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: AzureWebApp@1
+            displayName: 'Deploy Backend to Azure App Service (Test)'
+            inputs:
+              azureSubscription: 'Azure-Service-Connection'
+              appName: 'currency-converter-api-test'
+              package: '$(Pipeline.Workspace)/backend/*.zip'
+          
+          - task: AzureWebApp@1
+            displayName: 'Deploy Frontend to Azure App Service (Test)'
+            inputs:
+              azureSubscription: 'Azure-Service-Connection'
+              appName: 'currency-converter-frontend-test'
+              package: '$(Pipeline.Workspace)/frontend'
+
+  - deployment: DeployToProduction
+    displayName: 'Deploy to Production'
+    environment: 'Production'
+    dependsOn: DeployToTest
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: AzureWebApp@1
+            displayName: 'Deploy Backend to Azure App Service (Production)'
+            inputs:
+              azureSubscription: 'Azure-Service-Connection'
+              appName: 'currency-converter-api-prod'
+              package: '$(Pipeline.Workspace)/backend/*.zip'
+          
+          - task: AzureWebApp@1
+            displayName: 'Deploy Frontend to Azure App Service (Production)'
+            inputs:
+              azureSubscription: 'Azure-Service-Connection'
+              appName: 'currency-converter-frontend-prod'
+              package: '$(Pipeline.Workspace)/frontend'

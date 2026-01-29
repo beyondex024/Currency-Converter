@@ -1,0 +1,137 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  NODE_VERSION: '18.x'
+
+jobs:
+  backend-build-and-test:
+    name: Backend Build & Test
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+    
+    - name: Restore dependencies
+      run: dotnet restore CurrencyConverter.API/CurrencyConverter.API.csproj
+      working-directory: ${{ github.workspace }}
+    
+    - name: Build
+      run: dotnet build CurrencyConverter.API/CurrencyConverter.API.csproj --no-restore --configuration Release
+      working-directory: ${{ github.workspace }}
+    
+    - name: Run tests
+      run: dotnet test CurrencyConverter.API/Tests/CurrencyConverter.API.Tests.csproj --no-build --configuration Release --verbosity normal --collect:"XPlat Code Coverage" --results-directory:"${{ github.workspace }}/TestResults"
+      working-directory: ${{ github.workspace }}
+    
+    - name: Generate coverage report
+      uses: danielpalme/ReportGenerator-GitHub-Action@5.1.20
+      with:
+        reports: '${{ github.workspace }}/TestResults/**/coverage.cobertura.xml'
+        targetdir: '${{ github.workspace }}/TestResults/Coverage'
+        reporttypes: 'Html;Badges'
+    
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v4
+      with:
+        files: '${{ github.workspace }}/TestResults/**/coverage.cobertura.xml'
+        flags: backend
+        name: backend-coverage
+
+  frontend-build-and-test:
+    name: Frontend Build & Test
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: currency-converter-frontend/package-lock.json
+    
+    - name: Install dependencies
+      run: npm ci
+      working-directory: currency-converter-frontend
+    
+    - name: Run linter
+      run: npm run lint --if-present
+      working-directory: currency-converter-frontend
+    
+    - name: Run tests
+      run: npm test -- --run --coverage
+      working-directory: currency-converter-frontend
+    
+    - name: Build
+      run: npm run build
+      working-directory: currency-converter-frontend
+    
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v4
+      with:
+        files: currency-converter-frontend/coverage/**/coverage-final.json
+        flags: frontend
+        name: frontend-coverage
+
+  deploy:
+    name: Deploy
+    needs: [backend-build-and-test, frontend-build-and-test]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+    
+    - name: Publish Backend
+      run: dotnet publish CurrencyConverter.API/CurrencyConverter.API.csproj -c Release -o ./publish/backend
+      working-directory: ${{ github.workspace }}
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+    
+    - name: Build Frontend
+      run: |
+        cd currency-converter-frontend
+        npm ci
+        npm run build
+      working-directory: ${{ github.workspace }}
+    
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: deployment-packages
+        path: |
+          publish/backend
+          currency-converter-frontend/dist
+    
+    # Add deployment steps for your specific environment (Azure, AWS, etc.)
+    # Example for Azure App Service:
+    # - name: Deploy to Azure
+    #   uses: azure/webapps-deploy@v3
+    #   with:
+    #     app-name: 'currency-converter-api'
+    #     publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+    #     package: ./publish/backend

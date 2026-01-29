@@ -1,0 +1,6 @@
+.latest-rates-page {
+  flex: 1;
+  padding: 2rem;
+  background: var(--bg-secondary);
+  min-height: calc(100vh - 80px);
+}
